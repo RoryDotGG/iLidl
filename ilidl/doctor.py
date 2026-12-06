@@ -10,7 +10,7 @@ from http.cookiejar import CookieJar
 
 import httpx
 
-from ilidl.auth import COOKIE_ENV, load_cookies
+from ilidl.auth import COOKIE_ENV, COOKIE_FILE_ENV, load_cookies
 from ilidl.client import LidlClient
 from ilidl.exceptions import AuthError, ILidlError
 
@@ -29,6 +29,11 @@ class Check:
 def run(browser: str) -> Iterator[Check]:
     """Yield checks in order, from finding the cookies to calling the API."""
     from_env = bool(os.environ.get(COOKIE_ENV, "").strip())
+    cookie_file = os.environ.get(COOKIE_FILE_ENV, "").strip()
+    # Where a lost login is fixed: in the browser, then re-exported for a session file.
+    relogin = f"Log in at {LOGIN_URL} in {browser or 'your browser'}"
+    if cookie_file and not from_env:
+        relogin += f", then run: ilidl login --browser NAME --export {cookie_file}"
     if from_env:
         yield Check(
             "warn",
@@ -36,6 +41,8 @@ def run(browser: str) -> Iterator[Check]:
             f"{COOKIE_ENV} is set, so browser cookies are ignored",
             f"Unset {COOKIE_ENV} to use browser cookies, which can renew the session",
         )
+    elif cookie_file:
+        yield Check("ok", "Cookie source", f"file {cookie_file}")
     elif not browser:
         yield Check(
             "fail",
@@ -61,7 +68,7 @@ def run(browser: str) -> Iterator[Check]:
             "fail",
             "Logged in to lidl.co.uk",
             "No authToken cookie",
-            f"Log in at {LOGIN_URL} in {browser or 'your browser'}",
+            relogin,
         )
         return
     yield Check("ok", "Logged in to lidl.co.uk", "authToken cookie found")
@@ -89,7 +96,7 @@ def run(browser: str) -> Iterator[Check]:
             "Renewal login",
             f"No accounts.lidl.com cookies{' in ' + COOKIE_ENV if from_env else ''}, so the"
             " session stops working when the token expires",
-            "" if from_env else f"Log in at {LOGIN_URL} in {browser}",
+            "" if from_env else relogin,
         )
 
     with LidlClient(cookies) as client:

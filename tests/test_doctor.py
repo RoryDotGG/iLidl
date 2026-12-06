@@ -128,3 +128,10 @@ def test_expired_token_that_renews_is_not_a_warning(fake):
     assert "✓ Session token" in result.output
     assert "Renewed and signed in" in result.output
     assert result.output.rstrip().endswith("All good.")
+
+
+def test_cookie_file_is_reported_as_the_source(fake, monkeypatch):
+    monkeypatch.setenv("LIDL_COOKIE_FILE", "/srv/bot/lidl-session.txt")
+    result = fake(_jar(_jwt(600)))
+    assert result.exit_code == 0, result.output
+    assert "✓ Cookie source            file /srv/bot/lidl-session.txt" in result.output

@@ -9,7 +9,14 @@ from typing import Any
 
 import click
 
-from ilidl.auth import BROWSERS, COOKIE_ENV, load_cookies
+from ilidl.auth import (
+    BROWSERS,
+    COOKIE_ENV,
+    COOKIE_FILE_ENV,
+    load_browser_cookies,
+    load_cookies,
+    save_cookie_file,
+)
 from ilidl.client import LidlClient
 from ilidl.config import Config
 from ilidl.exceptions import AuthError, CouponError, ILidlError
@@ -30,7 +37,7 @@ class _Cli(click.Group):
 
 def _get_client() -> LidlClient:
     config = Config()
-    if not config.browser and not os.environ.get(COOKIE_ENV):
+    if not config.browser and not any(map(os.environ.get, (COOKIE_ENV, COOKIE_FILE_ENV))):
         click.echo("Not logged in. Run: ilidl login --browser brave", err=True)
         raise SystemExit(1)
     client = LidlClient(load_cookies(config.browser))
@@ -67,14 +74,30 @@ def cli() -> None:
     required=True,
     help="Browser where you are logged in to lidl.co.uk",
 )
-def login(browser: str) -> None:
+@click.option(
+    "--export",
+    "export_path",
+    type=click.Path(dir_okay=False, writable=True),
+    default=None,
+    help=f"Also save the browser's session to this file, for use elsewhere with {COOKIE_FILE_ENV}",
+)
+def login(browser: str, export_path: str | None) -> None:
     """Check the browser's Lidl session works and remember the browser."""
-    with LidlClient(load_cookies(browser)) as client:
+    # An export must hold the browser's own cookies, whatever LIDL_COOKIE* say.
+    cookies = load_browser_cookies(browser) if export_path else load_cookies(browser)
+    with LidlClient(cookies) as client:
         client.check_session()
     config = Config()
     config.browser = browser
     config.save()
     click.echo(f"Logged in using {browser} cookies. Saved to {config.path}")
+    if export_path:
+        # The client shares the jar, so this includes any cookies a renewal just set.
+        save_cookie_file(cookies, export_path)
+        click.echo(
+            f"Exported the session to {export_path}. It works like a password: keep it private."
+            f"\nUse it with: {COOKIE_FILE_ENV}={export_path} ilidl receipts"
+        )
 
 
 _MARKS = {"ok": ("✓", "green"), "warn": ("!", "yellow"), "fail": ("✗", "red")}

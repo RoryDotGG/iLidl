@@ -29,7 +29,12 @@ accounts.lidl.com login is still valid it completes without showing anything:
 3. accounts.lidl.com redirects to `/user-api/signin-oidc?code=...`, which sets fresh session
    cookies and redirects back to the original URL.
 
-If the accounts.lidl.com login has expired, step 3 shows its login page instead. iLidl follows
+If the accounts.lidl.com login has expired, step 3 shows its login page instead.
+
+The accounts.lidl.com login is held in `.AspNetCore.Identity.Application` and `idsrv.session`,
+which are browser session cookies with no expiry date (seen in Brave on 2026-12-06). How long the
+server accepts them is not known. A login unused from 30 Oct to 6 Dec 2026 had expired. The chain
+sets new accounts.lidl.com cookies, so a saved session must keep the cookies from each renewal. iLidl follows
 this chain from `GET /mla/api/v1/token` with the browser's lidl.co.uk and accounts.lidl.com
 cookies.
 

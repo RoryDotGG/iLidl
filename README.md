@@ -46,6 +46,41 @@ too, commands fail with "Lidl session expired": log in at
 [lidl.co.uk/mre](https://www.lidl.co.uk/mre/) in the browser and retry. A `LIDL_COOKIE` session
 cannot be renewed, so it stops working after 30 minutes.
 
+### Running on a server
+
+A server or bot has no browser to read cookies from, and logging in there is blocked by
+reCAPTCHA. Instead, log in once in a browser on your own computer and export the session to a
+file:
+
+```bash
+ilidl login --browser brave --export lidl-session.txt
+```
+
+Copy the file to the server and point iLidl at it:
+
+```bash
+export LIDL_COOKIE_FILE=/path/to/lidl-session.txt
+ilidl receipts --limit 1
+```
+
+The file works like a password, so it is created readable only by you; keep it that way. When the
+30-minute token expires, iLidl renews it through the accounts.lidl.com login in the file and
+saves the new cookies back, so the file must be writable.
+
+The renewal works only while the accounts.lidl.com login is still valid. Lidl does not say how long
+that is: a login left unused for about five weeks had expired. Using it regularly may keep it
+alive, so run something cheap on a timer, for example every 6 hours from cron:
+
+```text
+0 */6 * * * LIDL_COOKIE_FILE=/path/to/lidl-session.txt ilidl receipts --limit 1 > /dev/null
+```
+
+When the login has expired, commands fail with "Lidl session expired". Log in again in the browser
+and export the file again. `ilidl doctor` also works with `LIDL_COOKIE_FILE`.
+
+Only one process should renew at a time. Two processes renewing at once each save their own
+cookies, and the file keeps whichever saved last.
+
 ### Troubleshooting
 
 `ilidl doctor` runs through the setup as a checklist and says how to fix each problem: which
@@ -104,6 +139,16 @@ with LidlClient(load_cookies("brave")) as client:
     for coupon in client.coupons():
         if not coupon.is_activated:
             client.activate_coupon(coupon.id)  # raises CouponError if Lidl refuses
+```
+
+On a server, load a session file from `ilidl login --export` instead. The client saves renewed
+cookies back to the file:
+
+```python
+from ilidl.auth import load_cookie_file
+
+with LidlClient(load_cookie_file("/path/to/lidl-session.txt")) as client:
+    print(client.latest_receipt().total)
 ```
 
 Money values are `Decimal`. `client.receipts()` yields receipt summaries (no line items) and fetches

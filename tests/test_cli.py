@@ -206,3 +206,84 @@ def test_browser_cookies_keep_only_lidl_session_hosts(monkeypatch):
         "accounts.lidl.com",
         "www.lidl.co.uk",
     ]
+
+
+def test_login_export_writes_private_session_file(tmp_path, monkeypatch):
+    from http.cookiejar import Cookie, LWPCookieJar
+
+    from ilidl import auth
+
+    def cookie(domain, name, expires):
+        return Cookie(
+            0,
+            name,
+            "v",
+            None,
+            False,
+            domain,
+            False,
+            False,
+            "/",
+            True,
+            True,
+            expires,
+            False,
+            None,
+            None,
+            {},
+        )
+
+    monkeypatch.setenv("LIDL_COOKIE", "authToken=ignored-for-export")
+    monkeypatch.setenv(auth.COOKIE_FILE_ENV, str(tmp_path / "other.txt"))
+    monkeypatch.setitem(
+        auth.BROWSERS,
+        "brave",
+        lambda domain_name: [
+            cookie("www.lidl.co.uk", "authToken", 4102444800),
+            # Browser session cookies have no expiry and must survive the export.
+            cookie("accounts.lidl.com", "idsrv.session", None),
+        ],
+    )
+    out = tmp_path / "session.txt"
+    with (
+        patch("ilidl.cli.LidlClient") as client_cls,
+        patch("ilidl.cli.Config") as config,
+    ):
+        config.return_value.path = tmp_path / "config.toml"
+        result = CliRunner().invoke(cli, ["login", "--browser", "brave", "--export", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert f"LIDL_COOKIE_FILE={out}" in result.output
+    jar = client_cls.call_args.args[0]
+    assert {c.name for c in jar} == {"authToken", "idsrv.session"}
+    saved = LWPCookieJar(str(out))
+    saved.load(ignore_discard=True)
+    assert {c.name for c in saved} == {"authToken", "idsrv.session"}
+    assert out.stat().st_mode & 0o777 == 0o600
+
+
+def test_cookie_file_env_works_without_a_browser(tmp_path, monkeypatch):
+    from ilidl.auth import COOKIE_FILE_ENV
+
+    path = tmp_path / "session.txt"
+    path.write_text("#LWP-Cookies-2.0\n")
+    monkeypatch.delenv("LIDL_COOKIE", raising=False)
+    monkeypatch.setenv(COOKIE_FILE_ENV, str(path))
+    with (
+        patch("ilidl.cli.Config") as config,
+        patch("ilidl.cli.LidlClient") as client_cls,
+    ):
+        config.return_value.browser = ""
+        client_cls.return_value.receipts.return_value = iter([])
+        result = CliRunner().invoke(cli, ["receipts"])
+    assert result.exit_code == 0, result.output
+    assert client_cls.call_args.args[0].filename == str(path)
+
+
+def test_missing_cookie_file_says_how_to_create_it(tmp_path, monkeypatch):
+    from ilidl.auth import COOKIE_FILE_ENV
+
+    monkeypatch.delenv("LIDL_COOKIE", raising=False)
+    monkeypatch.setenv(COOKIE_FILE_ENV, str(tmp_path / "missing.txt"))
+    with pytest.raises(AuthError, match="--export"):
+        load_cookies("")
