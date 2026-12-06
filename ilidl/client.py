@@ -4,12 +4,13 @@ import time
 from collections.abc import Iterator
 from datetime import datetime
 from decimal import Decimal
-from http.cookiejar import CookieJar
+from http.cookiejar import CookieJar, FileCookieJar
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
 
+from ilidl.auth import save_cookie_file
 from ilidl.exceptions import AuthError, CouponError, ILidlError, ReceiptParseError
 from ilidl.models import Coupon, Receipt, Store
 from ilidl.parser import parse_receipt_html
@@ -91,6 +92,11 @@ class LidlClient:
                 "Lidl session expired and could not be renewed. Log in at"
                 " https://www.lidl.co.uk/mre/ in your browser and retry."
             )
+            jar = self._http.cookies.jar
+            if isinstance(jar, FileCookieJar) and jar.filename:
+                msg = msg.removesuffix(" and retry.") + (
+                    f", then export it again: ilidl login --browser NAME --export {jar.filename}"
+                )
             raise AuthError(msg)
         return resp
 
@@ -101,13 +107,20 @@ class LidlClient:
         redirects straight back with a code while its own login lasts, and
         ``/user-api/signin-oidc`` then sets new session cookies. Needs the accounts.lidl.com
         cookies in the jar. Returns whether the chain ended back on the token endpoint.
+
+        Cookies loaded from a file (``load_cookie_file``) are saved back after a renewal, so
+        the next run starts with the new session.
         """
         self._write_headers_expire = 0.0
         try:
             resp = self._http.get("/mla/api/v1/token", follow_redirects=True)
         except httpx.TooManyRedirects:
             return False
-        return resp.status_code == 200 and resp.url.path == "/mla/api/v1/token"
+        renewed = resp.status_code == 200 and resp.url.path == "/mla/api/v1/token"
+        jar = self._http.cookies.jar
+        if renewed and isinstance(jar, FileCookieJar) and jar.filename:
+            save_cookie_file(jar, jar.filename)
+        return renewed
 
     def _get(self, path: str, **params: Any) -> Any:
         resp = self._request("GET", path, params=params)

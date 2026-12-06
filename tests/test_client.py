@@ -238,3 +238,49 @@ def test_expired_accounts_login_raises_auth_error():
     with pytest.raises(AuthError, match="could not be renewed"):
         client.check_session()
     assert "accounts.lidl.com/connect/authorize" in visited
+
+
+def test_cookie_file_session_is_saved_back_after_renewal(tmp_path, monkeypatch):
+    from http.cookiejar import LWPCookieJar
+
+    from ilidl.auth import COOKIE_FILE_ENV, load_cookies
+
+    path = tmp_path / "lidl-session.txt"
+    path.write_text(
+        "#LWP-Cookies-2.0\n"
+        'Set-Cookie3: authToken=stale; path="/"; domain="www.lidl.co.uk"; path_spec; secure;'
+        ' expires="2099-01-01 00:00:00Z"; version=0\n'
+        'Set-Cookie3: idsrv.session=s; path="/"; domain="accounts.lidl.com"; path_spec; secure;'
+        " discard; version=0\n"
+    )
+    monkeypatch.delenv("LIDL_COOKIE", raising=False)
+    monkeypatch.setenv(COOKIE_FILE_ENV, str(path))
+    visited: list[str] = []
+    with LidlClient(
+        load_cookies(""), transport=httpx.MockTransport(_expiring_site(True, visited))
+    ) as client:
+        assert list(client.receipts()) == []
+
+    saved = LWPCookieJar(str(path))
+    saved.load(ignore_discard=True)
+    assert {c.name: c.value for c in saved} == {"authToken": "fresh", "idsrv.session": "s"}
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_failed_renewal_leaves_cookie_file_untouched(tmp_path):
+    from ilidl.auth import load_cookie_file
+
+    path = tmp_path / "lidl-session.txt"
+    original = (
+        "#LWP-Cookies-2.0\n"
+        'Set-Cookie3: authToken=stale; path="/"; domain="www.lidl.co.uk"; path_spec; secure;'
+        ' expires="2099-01-01 00:00:00Z"; version=0\n'
+    )
+    path.write_text(original)
+    visited: list[str] = []
+    client = LidlClient(
+        load_cookie_file(path), transport=httpx.MockTransport(_expiring_site(False, visited))
+    )
+    with pytest.raises(AuthError, match=f"--export {path}"):
+        client.check_session()
+    assert path.read_text() == original

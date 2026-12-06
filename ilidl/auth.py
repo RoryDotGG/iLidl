@@ -2,7 +2,7 @@
 
 import os
 import sys
-from http.cookiejar import CookieJar
+from http.cookiejar import CookieJar, LWPCookieJar
 
 import browser_cookie3
 
@@ -10,6 +10,7 @@ from ilidl.exceptions import AuthError
 
 BROWSERS = {fn.__name__: fn for fn in browser_cookie3.all_browsers}
 COOKIE_ENV = "LIDL_COOKIE"
+COOKIE_FILE_ENV = "LIDL_COOKIE_FILE"
 # accounts.lidl.com holds the login that renews the 30-minute lidl.co.uk session.
 _DOMAINS = ("lidl.co.uk", "accounts.lidl.com")
 
@@ -17,15 +18,61 @@ _DOMAINS = ("lidl.co.uk", "accounts.lidl.com")
 def load_cookies(browser: str) -> CookieJar | dict[str, str]:
     """Return the lidl.co.uk and accounts.lidl.com cookies.
 
-    ``LIDL_COOKIE`` (a ``Cookie`` header copied from the browser's DevTools) wins over the
-    browser's cookie store. It holds only lidl.co.uk cookies, so the session cannot be renewed.
+    ``LIDL_COOKIE`` (a ``Cookie`` header copied from the browser's DevTools) wins, then the
+    ``LIDL_COOKIE_FILE`` session file, then the browser's cookie store. ``LIDL_COOKIE`` holds
+    only lidl.co.uk cookies, so its session cannot be renewed.
 
     Raises:
-        AuthError: If the browser is unknown or its cookie store cannot be read.
+        AuthError: If the cookie file or the browser's cookie store cannot be read.
     """
     if raw := os.environ.get(COOKIE_ENV, "").strip():
         pairs = (part.strip().split("=", 1) for part in raw.split(";") if "=" in part)
         return {name: value for name, value in pairs}
+    if path := os.environ.get(COOKIE_FILE_ENV, "").strip():
+        return load_cookie_file(path)
+    return load_browser_cookies(browser)
+
+
+def load_cookie_file(path: str | os.PathLike[str]) -> LWPCookieJar:
+    """Load a session file written by ``ilidl login --export``.
+
+    ``LidlClient`` writes renewed cookies back to the file, so it stays signed in for as long
+    as the accounts.lidl.com login lasts.
+
+    Raises:
+        AuthError: If the file cannot be read.
+    """
+    jar = LWPCookieJar(os.fspath(path))
+    try:
+        # Keep browser session cookies: the accounts.lidl.com login that renews is one.
+        jar.load(ignore_discard=True)
+    except OSError as exc:
+        msg = (
+            f"Could not read the Lidl session file {path} ({exc}). Create it on a computer"
+            f" where you are logged in: ilidl login --browser NAME --export {path}"
+        )
+        raise AuthError(msg) from exc
+    return jar
+
+
+def save_cookie_file(cookies: CookieJar, path: str | os.PathLike[str]) -> None:
+    """Write the cookies to ``path``, readable only by you, keeping session cookies."""
+    out = LWPCookieJar()
+    for cookie in cookies:
+        out.set_cookie(cookie)
+    # Write then rename, so a crash or a second process never sees a half-written file.
+    # ponytail: no lock, so two processes renewing at once keep the last writer's cookies.
+    tmp = f"{os.fspath(path)}.tmp"
+    out.save(tmp, ignore_discard=True)
+    os.replace(tmp, path)
+
+
+def load_browser_cookies(browser: str) -> CookieJar:
+    """Return the lidl.co.uk and accounts.lidl.com cookies from the browser's cookie store.
+
+    Raises:
+        AuthError: If the browser is unknown or its cookie store cannot be read.
+    """
     if browser not in BROWSERS:
         msg = f"Unknown browser {browser!r}. Choose one of: {', '.join(BROWSERS)}"
         raise AuthError(msg)
